@@ -358,7 +358,11 @@ where
                             if whitespace.contains('\n')
                                 && matches!(chunks.peek(), Some(&(_, HtmlTextChunk::Comment(_))))
                             {
-                                builder.entry(HtmlChild::Newline)
+                                if whitespace.bytes().filter(|byte| *byte == b'\n').count() > 1 {
+                                    builder.entry(HtmlChild::EmptyLine)
+                                } else {
+                                    builder.entry(HtmlChild::Newline)
+                                }
                             } else {
                                 builder.entry(HtmlChild::Whitespace)
                             }
@@ -570,11 +574,19 @@ impl PendingWhitespace {
     }
 }
 
-/// The builder is used to:
-/// 1. Remove [HtmlChild::EmptyLine], [HtmlChild::Newline], [HtmlChild::Whitespace] if a next element is [HtmlChild::Whitespace]
-/// 2. Don't push a new element [HtmlChild::EmptyLine], [HtmlChild::Newline], [HtmlChild::Whitespace] if previous one is [HtmlChild::EmptyLine], [HtmlChild::Newline], [HtmlChild::Whitespace]
+fn whitespace_rank(child: &HtmlChild) -> u8 {
+    match child {
+        HtmlChild::Whitespace => 0,
+        HtmlChild::Newline => 1,
+        HtmlChild::EmptyLine => 2,
+        _ => 0,
+    }
+}
+
+/// Collects split children while coalescing adjacent whitespace markers.
 ///
-/// [Prettier applies]: https://github.com/prettier/prettier/blob/b0d9387b95cdd4e9d50f5999d3be53b0b5d03a97/src/language-js/print/jsx.js#L144-L180
+/// When adjacent markers differ, the builder retains the strongest layout signal:
+/// [HtmlChild::EmptyLine], then [HtmlChild::Newline], then [HtmlChild::Whitespace].
 #[derive(Debug)]
 struct HtmlSplitChildrenBuilder {
     buffer: Vec<HtmlChild>,
@@ -588,16 +600,16 @@ impl HtmlSplitChildrenBuilder {
     fn entry(&mut self, child: HtmlChild) {
         match self.buffer.last_mut() {
             Some(last @ (HtmlChild::EmptyLine | HtmlChild::Newline | HtmlChild::Whitespace)) => {
-                if matches!(child, HtmlChild::Whitespace) {
-                    *last = child;
-                } else if matches!(
-                    child,
+                match child {
+                    HtmlChild::EmptyLine | HtmlChild::Newline | HtmlChild::Whitespace => {
+                        if whitespace_rank(&child) > whitespace_rank(last) {
+                            *last = child;
+                        }
+                    }
                     HtmlChild::NonText(_)
-                        | HtmlChild::Word(_)
-                        | HtmlChild::Comment(_)
-                        | HtmlChild::Verbatim(_)
-                ) {
-                    self.buffer.push(child);
+                    | HtmlChild::Word(_)
+                    | HtmlChild::Comment(_)
+                    | HtmlChild::Verbatim(_) => self.buffer.push(child),
                 }
             }
             _ => self.buffer.push(child),

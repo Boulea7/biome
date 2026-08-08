@@ -1,0 +1,29 @@
+---
+source: crates/biome_formatter_test/src/snapshot_builder.rs
+info: whitespace/preserve-blank-lines/line-comments.svelte
+---
+
+# Input
+
+```svelte
+<div
+// trailing dangling comment
+></div>
+
+<div // trailing dangling comment
+></div>
+
+```
+
+
+# Formatted
+
+```svelte
+<div
+// trailing dangling comment
+></div>
+
+<div// trailing dangling comment
+></div>
+
+```
