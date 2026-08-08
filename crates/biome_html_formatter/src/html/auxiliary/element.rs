@@ -1,6 +1,6 @@
 use crate::html::lists::element_list::{FormatHtmlElementListOptions, HtmlChildListLayout};
 use crate::utils::css_display::{CssDisplay, get_css_display, get_css_display_from_tag};
-use crate::utils::metadata::get_css_whitespace;
+use crate::utils::metadata::{get_css_whitespace, get_element_css_display};
 use crate::verbatim::{format_html_leading_comments, format_html_leading_comments_for_block};
 use crate::{html::lists::element_list::FormatHtmlElementList, prelude::*};
 use biome_formatter::{CstFormatContext, FormatRefWithRule, FormatRuleWithOptions, write};
@@ -255,12 +255,18 @@ impl FormatHtmlElement {
             && !children.is_empty()
             && !content_has_leading_whitespace
             && !should_be_verbatim
-            && !should_format_embedded_nodes;
-        let should_borrow_closing_tag = is_element_internally_whitespace_sensitive
-            && !children.is_empty()
+            && !should_format_embedded_nodes
+            && children.iter().next().is_none_or(|child| {
+                get_element_css_display(&child).is_externally_whitespace_sensitive(f)
+            });
+        let should_borrow_closing_tag = !children.is_empty()
             && !content_has_trailing_whitespace
             && !should_be_verbatim
-            && !should_format_embedded_nodes;
+            && !should_format_embedded_nodes
+            && is_element_internally_whitespace_sensitive
+            && children.iter().last().is_none_or(|child| {
+                get_element_css_display(&child).is_externally_whitespace_sensitive(f)
+            });
 
         let borrowed_r_angle = if should_borrow_opening_r_angle {
             opening_element.r_angle_token().ok()
