@@ -481,10 +481,8 @@ impl FormatHtmlElementList {
             // Prettier's `ifBreak("", softline)` pattern where we conditionally add a line break
             // before the current element only if the previous element's group fits on a single line.
             let mut prev_inline_group_id: Option<GroupId> = None;
-            // Tracks the borrowed `>` token from the previous sibling's closing tag.
-            // When two inline elements are adjacent with no whitespace (`</span><span`),
-            // Prettier borrows the `>` from the first element's closing tag and prints it
-            // as part of the next element's opening tag group. This ensures they stay "touching".
+            // A following element or word prints the borrowed closing `>` so any break occurs
+            // inside the preceding tag rather than between whitespace-sensitive siblings.
             let mut borrowed_sibling_r_angle: Option<HtmlSyntaxToken> = None;
 
             let mut is_first_child = true;
@@ -524,6 +522,10 @@ impl FormatHtmlElementList {
                 match child {
                     // A single word in text content
                     HtmlChild::Word(word) => {
+                        if let Some(r_angle) = borrowed_sibling_r_angle.take() {
+                            write!(f, [r_angle.format()])?;
+                        }
+
                         // when we encounter a word, we need to collect all subsequent words
                         // so we can use fill to format them together.
                         let mut fill = f.fill();
@@ -754,9 +756,19 @@ impl FormatHtmlElementList {
                                 false
                             };
 
+                        // Borrowing the closing `>` moves a necessary break inside
+                        // the tag instead of inserting rendered whitespace before text.
+                        let next_word_borrows_r_angle =
+                            matches!(children_iter.peek(), Some(HtmlChild::Word(_)))
+                                && css_display.is_externally_whitespace_sensitive(f)
+                                && matches!(non_text, AnyHtmlElement::HtmlElement(_))
+                                && non_text.closing_r_angle_token().is_some();
+
                         let line_mode = match children_iter.peek() {
                             Some(HtmlChild::Word(_)) => {
-                                if css_display.is_externally_whitespace_sensitive(f) {
+                                if next_word_borrows_r_angle {
+                                    Some(LineMode::Soft)
+                                } else if css_display.is_externally_whitespace_sensitive(f) {
                                     // not allowed to add whitespace if the next one is externally whitespace sensitive
                                     // ```html
                                     // <a>link</a>more text
@@ -826,7 +838,20 @@ impl FormatHtmlElementList {
 
                         child_breaks = line_mode.is_some_and(|mode| mode.is_hard());
 
-                        let format_separator = line_mode.map(|mode| {
+                        let (inner_line_mode, outer_line_mode) = if next_word_borrows_r_angle {
+                            (line_mode, None)
+                        } else if force_multiline {
+                            (None, line_mode)
+                        } else {
+                            match line_mode {
+                                Some(mode) if mode.is_hard() => (None, Some(mode)),
+                                mode => (mode, None),
+                            }
+                        };
+                        let inner_separator = inner_line_mode.map(|mode| {
+                            format_with(move |f| f.write_element(FormatElement::Line(mode)))
+                        });
+                        let outer_separator = outer_line_mode.map(|mode| {
                             format_with(move |f| f.write_element(FormatElement::Line(mode)))
                         });
 
@@ -851,7 +876,7 @@ impl FormatHtmlElementList {
                         let element_format = format_element_with_borrowing(
                             non_text,
                             current_borrowed_r_angle,
-                            next_can_borrow,
+                            next_can_borrow || next_word_borrows_r_angle,
                         );
 
                         if needs_outer_group {
@@ -878,8 +903,9 @@ impl FormatHtmlElementList {
                                     f,
                                     [group(&format_args![
                                         soft_line_break_or_space(),
-                                        group(&memoized).with_group_id(Some(inner_group_id)),
-                                        format_separator
+                                        group(&format_args![&memoized, inner_separator])
+                                            .with_group_id(Some(inner_group_id)),
+                                        outer_separator
                                     ])
                                     .with_group_id(Some(non_text_group_id))]
                                 )?;
@@ -894,18 +920,18 @@ impl FormatHtmlElementList {
                                     [group(&format_args![
                                         if_group_fits_on_line(&soft_line_break())
                                             .with_group_id(Some(prev_id)),
-                                        group(&element_format)
+                                        group(&format_args![&element_format, inner_separator])
                                             .with_group_id(Some(non_text_group_id)),
-                                        format_separator
+                                        outer_separator
                                     ])]
                                 )?;
                             } else {
                                 write!(
                                     f,
                                     [
-                                        group(&element_format)
+                                        group(&format_args![&element_format, inner_separator])
                                             .with_group_id(Some(non_text_group_id)),
-                                        format_separator
+                                        outer_separator
                                     ]
                                 )?;
                             }
@@ -928,16 +954,18 @@ impl FormatHtmlElementList {
                                     [group(&format_args![
                                         if_group_fits_on_line(&soft_line_break())
                                             .with_group_id(Some(prev_id)),
-                                        group(&memoized).with_group_id(Some(non_text_group_id)),
-                                        format_separator
+                                        group(&format_args![&memoized, inner_separator])
+                                            .with_group_id(Some(non_text_group_id)),
+                                        outer_separator
                                     ])]
                                 )?;
                             } else {
                                 write!(
                                     f,
                                     [
-                                        group(&memoized).with_group_id(Some(non_text_group_id)),
-                                        format_separator
+                                        group(&format_args![&memoized, inner_separator])
+                                            .with_group_id(Some(non_text_group_id)),
+                                        outer_separator
                                     ]
                                 )?;
                             }
@@ -947,12 +975,12 @@ impl FormatHtmlElementList {
                         // Track this element's group ID if it's followed by another adjacent inline element
                         if next_is_adjacent_inline {
                             prev_inline_group_id = Some(non_text_group_id);
-                            // Store the closing r_angle token from this element for the next sibling
-                            if next_can_borrow {
-                                borrowed_sibling_r_angle = non_text.closing_r_angle_token();
-                            }
                         } else {
                             prev_inline_group_id = None;
+                        }
+
+                        if next_can_borrow || next_word_borrows_r_angle {
+                            borrowed_sibling_r_angle = non_text.closing_r_angle_token();
                         }
                     }
 
