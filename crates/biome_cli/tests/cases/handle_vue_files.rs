@@ -401,6 +401,47 @@ fn lint_vue_ts_files() {
 }
 
 #[test]
+fn use_strict_mode_not_triggered_in_v_on() {
+    let fs = MemoryFileSystem::default();
+    let mut console = BufferConsole::default();
+
+    fs.insert(
+        "biome.json".into(),
+        r#"{ "html": { "linter": {"enabled": true}, "experimentalFullSupportEnabled": true } }"#
+            .as_bytes(),
+    );
+
+    let file = Utf8Path::new("file.vue");
+    fs.insert(
+        file.into(),
+        r#"<template>
+  <div @click="count++">123</div>
+</template>"#
+            .as_bytes(),
+    );
+
+    let (_, result) = run_cli(
+        fs,
+        &mut console,
+        Args::from(
+            [
+                "lint",
+                "--only=useStrictMode",
+                "--error-on-warnings",
+                file.as_str(),
+            ]
+            .as_slice(),
+        ),
+    );
+
+    assert!(
+        result.is_ok(),
+        "run_cli returned {result:?}, output: {:?}",
+        console.out_buffer
+    );
+}
+
+#[test]
 fn sorts_imports_check() {
     let fs = MemoryFileSystem::default();
     let mut console = BufferConsole::default();
